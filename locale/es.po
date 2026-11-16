@@ -2,6 +2,19 @@
 msgid ""
 msgstr "Content-Type: text/plain; charset=utf-8\n"
 
+msgctxt "model:ir.message,text:msg_order_not_draft"
+msgid "Moves can only be added to or removed from draft transportation orders."
+msgstr "Solo se pueden añadir o retirar movimientos de órdenes de transporte en borrador."
+
+msgctxt "model:ir.message,text:msg_supplier_move_required"
+msgid "Only incoming supplier moves can be linked to a transportation order."
+msgstr "Solo se pueden vincular movimientos de entrada de proveedor a una orden de transporte."
+
+
+msgctxt "field:stock.move,transport_supplier:"
+msgid "Supplier"
+msgstr "Proveedor"
+
 msgctxt "field:stock.configuration,transportation_order_sequence:"
 msgid "Transportation Order Sequence"
 msgstr "Secuencia orden de transporte"
