@@ -3,8 +3,8 @@
      copyright notices and license terms. -->
 <tree>
     <field name="number"/>
+    <field name="party_summary"/>
     <field name="carrier"/>
-    <field name="incoterm"/>
     <field name="order_date"/>
     <field name="state"/>
 </tree>

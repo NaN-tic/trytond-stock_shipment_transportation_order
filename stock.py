@@ -1,9 +1,10 @@
-
 # This file is part of Tryton.  The COPYRIGHT file at the top level of
 # this repository contains the full copyright notices and license terms.
 from decimal import Decimal
 from dominate.tags import div, h1, header as header_tag, img, table, tbody, td, th, thead, tr
 from dominate.util import raw
+from trytond.exceptions import UserError
+from trytond.i18n import gettext
 from trytond.model import ModelView, ModelSQL, fields, Workflow
 from trytond.pool import PoolMeta, Pool
 from trytond.pyson import Eval
@@ -27,11 +28,6 @@ class TransportOrder(Workflow, ModelSQL, ModelView):
             'required': Eval('state') == 'done',
             'readonly': Eval('state') != 'draft',
         })
-    incoterm = fields.Many2One('incoterm.incoterm', 'Incoterm',
-        states={
-            'required': Eval('state') == 'done',
-            'readonly': Eval('state') != 'draft',
-        })
     order_date = fields.Date('Date',
         states={
             'required': Eval('state') == 'done',
@@ -40,6 +36,13 @@ class TransportOrder(Workflow, ModelSQL, ModelView):
     company = fields.Many2One('company.company', 'Company', required=True)
     shipments_out = fields.One2Many('stock.shipment.out', 'transportation_order',
         'Customer Shipments', states=_STATES)
+    supplier_moves = fields.One2Many('stock.move', 'transportation_order',
+        'Supplier Moves', domain=[
+            ('from_location.type', '=', 'supplier'),
+            ('company', '=', Eval('company', -1)),
+            ], states=_STATES)
+    party_summary = fields.Function(fields.Char('Party Summary'),
+        'get_party_summary')
     state = fields.Selection([
         ('draft', 'Draft'),
         ('done', 'Done'),
@@ -84,9 +87,25 @@ class TransportOrder(Workflow, ModelSQL, ModelView):
         items = []
         if self.number:
             items.append(self.number)
+        else:
+            party_summary = self.get_party_summary(name)
+            if party_summary:
+                items.append(party_summary)
+            if self.order_date:
+                items.append(str(self.order_date))
         if not items:
             items.append('(%s)' % self.id)
         return ' '.join(items)
+
+    def get_party_summary(self, name):
+        parties = {
+            shipment.customer.rec_name
+            for shipment in self.shipments_out
+            if shipment.customer
+            }
+        parties.update(move.transport_supplier.rec_name for move in self.supplier_moves
+            if move.transport_supplier)
+        return ', '.join(sorted(parties))
 
     @classmethod
     def set_number(cls, transportation_orders):
@@ -141,6 +160,63 @@ class StockShipmentOut(metaclass=PoolMeta):
     transportation_order = fields.Many2One('stock.transportation_order',
         'Transportation Order')
 
+class StockMove(metaclass=PoolMeta):
+    __name__ = 'stock.move'
+    transportation_order = fields.Many2One('stock.transportation_order',
+        'Transportation Order', domain=[('company', '=', Eval('company', -1))])
+    transport_supplier = fields.Function(fields.Many2One('party.party', 'Supplier',
+        context={'company': Eval('company', -1)}, depends={'company'}),
+        'get_transport_supplier', searcher='search_transport_supplier')
+
+    @classmethod
+    def check_modification(cls, mode, moves, values=None, external=False):
+        super().check_modification(mode, moves, values=values, external=external)
+        if mode == 'create' or (mode == 'write' and 'transportation_order' in values):
+            orders = {move.transportation_order for move in moves
+                if move.transportation_order}
+            if mode == 'write' and values.get('transportation_order'):
+                Order = Pool().get('stock.transportation_order')
+                orders.add(Order(values['transportation_order']))
+            if any(order.state != 'draft' for order in orders):
+                raise UserError(gettext(
+                    'stock_shipment_transportation_order.msg_order_not_draft'))
+
+    @classmethod
+    def validate_fields(cls, moves, field_names):
+        super().validate_fields(moves, field_names)
+        if not field_names or field_names & {'transportation_order', 'from_location'}:
+            if any(move.transportation_order and move.from_location.type != 'supplier'
+                    for move in moves):
+                raise UserError(gettext(
+                    'stock_shipment_transportation_order.msg_supplier_move_required'))
+
+    def get_transport_supplier(self, name):
+        if getattr(self.origin, '__name__', None) == 'purchase.line':
+            return self.origin.purchase.party.id
+        if getattr(self.shipment, '__name__', None) == 'stock.shipment.in':
+            return self.shipment.supplier.id
+
+    @classmethod
+    def search_transport_supplier(cls, name, clause):
+        shipment = ('shipment.supplier',) + tuple(clause[1:]) + ('stock.shipment.in',)
+        no_shipment = ['OR', ('shipment', '=', None),
+            ('shipment', 'not like', 'stock.shipment.in,%')]
+        operator, value = clause[1:3]
+        if value is None and operator == '=':
+            shipment = no_shipment
+        elif value is None and operator == '!=':
+            shipment = ('shipment', 'like', 'stock.shipment.in,%')
+        elif ((operator == '!=' and value is not None)
+                or (operator == 'not in' and None not in value)):
+            shipment = ['OR', no_shipment, shipment]
+        if 'purchase.line' not in cls._get_origin():
+            return [shipment]
+        return ['OR', ['AND', ('origin', 'like', 'purchase.line,%'),
+            ('origin.purchase.party',) + tuple(clause[1:]) + ('purchase.line',)],
+            ['AND', ['OR', ('origin', '=', None),
+                ('origin', 'not like', 'purchase.line,%')], shipment]]
+
+
 class TransportOrderReport(DominateReport):
     __name__ = 'stock.transportation_order.jreport'
     _single = True
@@ -186,15 +262,39 @@ class TransportOrderReport(DominateReport):
                         td(_('DATE'), cls='thick no-wrap', style='width: 10%;')
                         td(record.render.order_date if record.raw.order_date else '',
                             style='width: 15%;')
-                    with tr():
-                        td('%s:' % _('SHIPPING CONDITIONS'),
-                            cls='thick no-wrap')
-                        td(record.incoterm.render.name if record.raw.incoterm else '',
-                            colspan='5')
         return header
 
     @classmethod
     def body(cls, action, data, records):
+        record, = records
+        if record.supplier_moves:
+            supplier_body = div()
+            with supplier_body:
+                lines_table = table()
+                with lines_table:
+                    with thead():
+                        with tr(cls='table-header'):
+                            th(_('Supplier'), cls='text-left')
+                            th(_('Product'), cls='text-left')
+                            th(_('Quantity'), cls='text-right')
+                    with tbody():
+                        for move in record.supplier_moves:
+                            with tr():
+                                td(move.transport_supplier.render.rec_name
+                                    if move.raw.transport_supplier else '')
+                                td(move.product.render.rec_name
+                                    if move.raw.product else '')
+                                td(move.render.quantity, cls='text-right')
+            if not record.shipments_out:
+                return supplier_body
+
+        body = cls._customer_body(action, data, records)
+        if record.supplier_moves:
+            body.add(supplier_body)
+        return body
+
+    @classmethod
+    def _customer_body(cls, action, data, records):
         record, = records
         show_packages = any(
             hasattr(shipment.raw, 'number_packages')
