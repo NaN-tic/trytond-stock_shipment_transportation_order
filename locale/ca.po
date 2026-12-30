@@ -204,3 +204,19 @@ msgstr "Total"
 msgctxt "xgettext:x:"
 msgid "Weight"
 msgstr "Pes"
+
+msgctxt "model:ir.model.button,string:transportation_order_done_button"
+msgid "Done"
+msgstr "Finalitza"
+
+msgctxt "model:ir.model.button,string:transportation_order_draft_button"
+msgid "Draft"
+msgstr "Torna a l’esborrany"
+
+msgctxt "model:ir.rule.group,name:rule_group_stock_transportation_order"
+msgid "User in company"
+msgstr "Usuari de l'empresa"
+
+msgctxt "model:stock.transportation_order,string:"
+msgid "Stock Transportation Order"
+msgstr "Ordre de transport"
